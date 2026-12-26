@@ -8,8 +8,9 @@
   body{font-family:system-ui,sans-serif;background:#f4f5fb;color:#1c1e2b;margin:0;padding:16px}
   main{max-width:520px;margin:auto}
   form,li{background:#fff;border-radius:12px;padding:14px;box-shadow:0 1px 4px #0001}
-  input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #ccd}
-  input{width:100%;box-sizing:border-box;margin-bottom:8px}
+  input,select,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #ccd}
+  label{display:block;font-size:.9em;margin-bottom:4px}
+  input,select{width:100%;box-sizing:border-box;margin-bottom:8px}
   button{background:#4f46e5;color:#fff;border:0;cursor:pointer}
   ul{list-style:none;padding:0}
   li{margin-top:10px}
@@ -26,8 +27,22 @@
   <form id="form">
     <input id="title" placeholder="What do you need to do?" aria-label="Task" required>
     <input id="when" type="datetime-local" aria-label="Date and time" required>
-    <button>Add reminder</button>
+    <label for="category">Category</label>
+    <select id="category">
+      <option>General</option><option>TECHCRUSH</option><option>TECHIEVERSITY</option><option>MY WORKXPACE</option>
+    </select>
+    <label for="repeat">Repeat</label>
+    <select id="repeat">
+      <option value="">Does not repeat</option><option value="daily">Daily</option>
+      <option value="weekly">Weekly</option><option value="monthly">Monthly</option>
+    </select>
+    <button id="submit">Add reminder</button>
+    <button id="cancel" type="button" hidden>Cancel</button>
   </form>
+  <p><label for="filter">Show</label>
+    <select id="filter">
+      <option value="">All categories</option><option>General</option><option>TECHCRUSH</option><option>TECHIEVERSITY</option><option>MY WORKXPACE</option>
+    </select></p>
   <ul id="list"></ul>
 </main>
 <script>
@@ -48,18 +63,67 @@ function button(label, action) {
   return b;
 }
 
+let editing = null;
+
+// The following occurrence; monthly keeps the original day, or the month's last day
+function next(t) {
+  const d = new Date(t.when);
+  if (t.repeat === 'daily') d.setDate(d.getDate() + 1);
+  else if (t.repeat === 'weekly') d.setDate(d.getDate() + 7);
+  else {
+    d.setDate(1);
+    d.setMonth(d.getMonth() + 1);
+    d.setDate(Math.min(t.day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
+  }
+  return d.getTime();
+}
+
+function done(t) {
+  if (t.repeat) {
+    do { t.when = next(t); } while (t.when <= Date.now());
+    t.notified = false;
+  } else t.done = !t.done;
+  if (editing === t.id) stopEditing();
+  save();
+}
+
+function local(ms) {
+  return new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function edit(t) {
+  editing = t.id;
+  $('title').value = t.title;
+  $('when').value = local(t.when);
+  $('category').value = t.category || 'General';
+  $('repeat').value = t.repeat || '';
+  $('submit').textContent = 'Save changes';
+  $('cancel').hidden = false;
+  $('title').focus();
+}
+
+function stopEditing() {
+  editing = null;
+  $('form').reset();
+  $('submit').textContent = 'Add reminder';
+  $('cancel').hidden = true;
+}
+
 function render() {
-  $('list').replaceChildren(...tasks.sort((a, b) => a.when - b.when).map(t => {
+  const shown = tasks.filter(t => !$('filter').value || (t.category || 'General') === $('filter').value);
+  $('list').replaceChildren(...shown.sort((a, b) => a.when - b.when).map(t => {
     const li = document.createElement('li');
     li.className = t.done ? 'done' : t.when <= Date.now() ? 'due' : '';
     const name = document.createElement('strong');
     name.textContent = t.title;
     const time = document.createElement('small');
-    time.textContent = new Date(t.when).toLocaleString();
+    time.textContent = [new Date(t.when).toLocaleString(), t.category || 'General',
+      t.repeat && 'Repeats ' + t.repeat].filter(Boolean).join(' · ');
     li.append(name, time,
-      button(t.done ? 'Undo' : 'Done', () => { t.done = !t.done; save(); }),
+      button(t.done ? 'Undo' : 'Done', () => done(t)),
+      button('Edit', () => edit(t)),
       button('Add to calendar', () => calendar(t)),
-      button('Delete', () => { tasks = tasks.filter(x => x !== t); save(); }));
+      button('Delete', () => { tasks = tasks.filter(x => x !== t); if (editing === t.id) stopEditing(); save(); }));
     return li;
   }));
 }
@@ -67,10 +131,14 @@ function render() {
 // Calendar file with an alarm, so the phone can remind you when this page is closed
 function calendar(t) {
   const stamp = ms => new Date(ms).toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const floating = ms => local(ms).replace(/[-:]/g, '') + '00';
+  let rule = t.repeat ? 'RRULE:FREQ=' + t.repeat.toUpperCase() : '';
+  if (t.repeat === 'monthly' && t.day > 28)
+    rule += ';BYMONTHDAY=' + Array.from({ length: t.day - 27 }, (_, i) => 28 + i).join(',') + ';BYSETPOS=-1';
   const text = t.title.replace(/([\\;,])/g, '\\$1');
   const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//My Reminders//EN',
     'BEGIN:VEVENT', 'UID:' + t.id + '@reminders', 'DTSTAMP:' + stamp(Date.now()),
-    'DTSTART:' + stamp(t.when), 'DURATION:PT15M', 'SUMMARY:' + text,
+    'DTSTART:' + floating(t.when), ...(rule ? [rule] : []), 'DURATION:PT15M', 'SUMMARY:' + text,
     'BEGIN:VALARM', 'TRIGGER:PT0M', 'ACTION:DISPLAY', 'DESCRIPTION:' + text,
     'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
   const a = document.createElement('a');
@@ -101,10 +169,20 @@ $('allow').onclick = async () => {
 
 $('form').onsubmit = e => {
   e.preventDefault();
-  tasks.push({ id: Date.now(), title: $('title').value.trim(), when: new Date($('when').value).getTime() });
-  e.target.reset();
+  const title = $('title').value.trim();
+  if (!title) return;
+  const when = new Date($('when').value).getTime();
+  let t = tasks.find(x => x.id === editing);
+  if (!t) tasks.push(t = { id: Date.now() });
+  if (t.when !== when) Object.assign(t, { when, day: new Date(when).getDate(), notified: false, done: false });
+  Object.assign(t, { title, category: $('category').value, repeat: $('repeat').value });
+  if (t.repeat) t.done = false;
+  stopEditing();
   save();
 };
+
+$('cancel').onclick = stopEditing;
+$('filter').onchange = render;
 
 check();
 setInterval(check, 15000);
